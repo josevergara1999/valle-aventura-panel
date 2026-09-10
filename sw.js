@@ -7,7 +7,7 @@
    —caché primero— el teléfono seguiría abriendo la versión vieja después de
    cada despliegue, que es exactamente el problema que ya apareció en Inmersia. */
 
-const CACHE = "valle-panel-v38";
+const CACHE = "valle-panel-v39";
 const SHELL = [
   "./index.html", "./tokens.css", "./styles.css", "./app.js",
   "./luces.js", "./config.js", "./manifest.webmanifest",
@@ -106,7 +106,13 @@ self.addEventListener("push", (e) => {
        Las TAREAS tampoco. Agruparlas por destino haría que el recordatorio de
        las 9:30 borrara de la pantalla el de las 9:00 sin haberlo leído, y son
        dos cosas distintas que hay que hacer, no dos versiones de la misma. */
-    tag: urgente ? undefined
+    /* Un urgente NO se agrupa con nada, pero tampoco puede ir SIN tag: la
+       especificacion obliga a que `renotify` lleve un tag no vacio, y Chrome
+       lanza un TypeError que deja el aviso sin mostrar. Safari en iPhone
+       ignora `renotify`, asi que el fallo solo aparecia en Android — y
+       justamente en las averias, que es lo que hay que ver. Un tag propio por
+       aviso da las dos cosas: linea propia y renotify valido. */
+    tag: urgente ? "urgente-" + (d.id || Date.now())
        : d.destino === "tareas" ? "tarea-" + d.id
        : (d.destino || "valle"),
     renotify: urgente,

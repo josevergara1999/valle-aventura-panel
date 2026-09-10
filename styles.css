@@ -1085,6 +1085,18 @@ button.alto, .alto { min-height: 50px; font: 600 15px/1 var(--fuente); }
 .av-estado button { flex-shrink: 0; min-height: var(--toque); border-radius: 999px; padding: 0 16px; font-size: 13px; }
 .av-estado.activo button.secundario { background: rgba(242,241,236,.16); color: var(--hoja); }
 
+/* El diagnostico va pegado bajo la tarjeta de estado, sin sombra propia: es
+   una nota al pie de ese bloque, no una tarjeta mas que compita con el. */
+.av-diag {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin-top: 8px; padding: 0 var(--e4);
+}
+.av-diag .av-sub { margin-top: 0; }
+.av-diag button {
+  flex-shrink: 0; min-height: var(--toque);
+  border-radius: 999px; padding: 0 16px; font-size: 13px;
+}
+
 /* Las siete categorías van en UNA tarjeta con separadores, no en siete
    tarjetas sueltas: es una sola lista de ajustes y así se lee como tal. */
 .av-cats {

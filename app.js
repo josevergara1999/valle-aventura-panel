@@ -3978,6 +3978,82 @@ async function avisosDesactivar() {
   await pintarAvisos();
 }
 
+/* ── Diagnostico de este telefono ────────────────────────────────────────────
+ *
+ * "Activados" solo dice que el NAVEGADOR tiene una suscripcion. No dice que la
+ * fila llegara a la base, ni que el servidor consiga entregarle nada. Un
+ * telefono puede poner "Activados" y no sonar nunca — que es exactamente lo
+ * que paso al cambiar de iPhone a Android.
+ *
+ * La cadena tiene dos mitades y hay que poder mirarlas por separado:
+ *
+ *   1. TELEFONO: sistema -> navegador -> service worker -> bandeja.
+ *      Se prueba con una notificacion local, sin tocar el servidor. Si esta no
+ *      aparece, ninguna push va a aparecer tampoco, y el problema esta en los
+ *      ajustes del telefono. En Xiaomi/MIUI es lo normal: el sistema congela
+ *      la app en segundo plano salvo que se le quite la restriccion de bateria.
+ *
+ *   2. SERVIDOR: fila registrada -> envio aceptado por Google/Apple.
+ *      Se lee de `push_dispositivos`. `ultimo_ok` reciente con `fallos` en cero
+ *      significa que el servidor SI le esta enviando: si aun asi no se ve nada,
+ *      lo que falla es la mitad de arriba.
+ *
+ * Sin esta separacion el diagnostico es adivinar. */
+async function avisosProbarLocal() {
+  const reg = await navigator.serviceWorker.getRegistration();
+  if (!reg) { alert("El panel no esta instalado como app en este telefono."); return; }
+  if (Notification.permission !== "granted") {
+    alert("Primero hay que activar los avisos aqui arriba."); return;
+  }
+  try {
+    await reg.showNotification("Prueba de Valle Aventura", {
+      body: "Si ves esto, el telefono si muestra avisos.",
+      icon: "./icono-192.png",
+      badge: "./icono-192.png",
+      /* Con tag propio y renotify: es la misma forma que usa un aviso urgente
+         de verdad, asi que esta prueba tambien valida ese camino. */
+      tag: "prueba-" + Date.now(),
+      renotify: true,
+      vibrate: [200, 80, 200],
+      data: { destino: "avisos" },
+    });
+  } catch (e) {
+    alert("El telefono rechazo el aviso: " + e.message);
+  }
+}
+
+/* Lo que el servidor sabe de ESTE aparato. Devuelve una frase, no un objeto:
+   quien lo lee esta de pie en una cabana, no depurando. */
+async function avisosEstadoServidor() {
+  const reg = await navigator.serviceWorker.getRegistration();
+  const sub = reg && await reg.pushManager.getSubscription();
+  if (!sub) return "Este telefono no esta suscrito.";
+
+  let filas;
+  try {
+    filas = await api("push_dispositivos?select=activo,fallos,ultimo_ok,etiqueta,app"
+                      + "&endpoint=eq." + encodeURIComponent(sub.endpoint));
+  } catch (e) {
+    return "No se pudo consultar el servidor: " + e.message;
+  }
+
+  const f = Array.isArray(filas) && filas[0];
+  /* Suscrito en el navegador pero sin fila: el POST de registro fallo y nadie
+     se entero, porque el navegador ya daba el alta por buena. */
+  if (!f) return "Suscrito en este navegador, pero NO registrado en el servidor. Toca Desactivar y vuelve a Activar.";
+  if (!f.activo) return "Registrado pero DESACTIVADO: el servidor dejo de entregarle. Toca Desactivar y vuelve a Activar.";
+
+  const cuando = f.ultimo_ok
+    ? new Date(f.ultimo_ok).toLocaleString("es-CL", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+    : null;
+  if ((f.fallos ?? 0) > 0)
+    return `El servidor lo intenta y lo rechazan: ${f.fallos} fallos seguidos.`
+         + (cuando ? ` El ultimo que si entro fue el ${cuando}.` : " Nunca entro ninguno.");
+  if (!cuando)
+    return "Registrado como " + (f.app || "panel") + ", pero todavia no se le ha enviado ningun aviso.";
+  return `El servidor le entrego bien el ultimo aviso, el ${cuando}. Si no lo viste, revisa los ajustes del telefono.`;
+}
+
 /* Que categorias quiere recibir. */
 async function avisosCategoria(cat, activa) {
   try {
@@ -4199,6 +4275,11 @@ async function pintarAvisos() {
             : "")}
     </div>
 
+    <div class="av-diag" id="av-diag">
+      <div class="av-sub" id="av-diag-txt">Comprobando este telefono...</div>
+      <button type="button" class="secundario" id="av-probar">Probar en este telefono</button>
+    </div>
+
     <h2 class="titulo-seccion" style="margin-top:26px">Que quiero recibir</h2>
     <div class="av-cats">
       ${CATEGORIAS.map((c) => {
@@ -4218,6 +4299,14 @@ async function pintarAvisos() {
 
   const on = $("#av-on"); if (on) on.addEventListener("click", avisosActivar);
   const off = $("#av-off"); if (off) off.addEventListener("click", avisosDesactivar);
+  const probar = $("#av-probar"); if (probar) probar.addEventListener("click", avisosProbarLocal);
+
+  /* El estado del servidor va APARTE del pintado: es una consulta mas y no
+     puede retrasar la pantalla, ni dejarla en blanco si la tabla no deja
+     leerse. Un vacio nunca se queda en blanco — dice por que. */
+  avisosEstadoServidor()
+    .then((frase) => { const t = $("#av-diag-txt"); if (t) t.textContent = frase; })
+    .catch((e) => { const t = $("#av-diag-txt"); if (t) t.textContent = "No se pudo comprobar: " + e.message; });
   caja.querySelectorAll("[data-cat]").forEach((i) =>
     i.addEventListener("change", () => avisosCategoria(i.dataset.cat, i.checked)));
 
