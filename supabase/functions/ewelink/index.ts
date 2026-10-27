@@ -53,9 +53,13 @@ const REDIRECT = `${SB_URL}/functions/v1/ewelink/callback`;
 /* Solo el panel puede llamar desde un navegador. No es la defensa principal
    —esa es la sesión— pero quita de en medio a cualquier página que intente
    usar la función desde el navegador de José con su sesión puesta. */
+/* `apikey` tiene que estar en la lista: el panel la manda en cada llamada
+   (`elLlamar`) y, si no figura aquí, el navegador corta la petición antes de
+   salir y solo dice "Failed to fetch". Así estuvo el botón Conectar, en el
+   teléfono y en el PC, hasta el 27-oct-2026. */
 const CORS = {
   'Access-Control-Allow-Origin': PANEL,
-  'Access-Control-Allow-Headers': 'authorization, content-type',
+  'Access-Control-Allow-Headers': 'authorization, content-type, apikey, x-client-info',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
@@ -145,17 +149,23 @@ async function tokenVivo(): Promise<{ at: string; region: string }> {
   if (quedan > 2) return { at: c.access_token, region: c.region };
 
   const g = gateway(c.region);
-  const r = await fetch(`${g}/v2/user/refresh`, {
+  const cuerpo = JSON.stringify({ rt: c.refresh_token });
+  const pedir = async (auth: string) => (await fetch(`${g}/v2/user/refresh`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'X-CK-Appid': APPID,
       'X-CK-Nonce': nonce(),
-      Authorization: `Bearer ${c.access_token}`,
+      Authorization: auth,
     },
-    body: JSON.stringify({ rt: c.refresh_token }),
-  });
-  const d = await r.json();
+    body: cuerpo,
+  })).json();
+  let d = await pedir(`Bearer ${c.access_token}`);
+  /* 402 = el access token ya venció. Mandarlo como credencial para pedir uno
+     nuevo no sirve, y el refresh token puede seguir vivo un mes más: se
+     reintenta firmando el cuerpo con el secreto de la app, como el canje del
+     `code`. Si eso tampoco pasa, hay que volver a conectar a mano. */
+  if (d.error === 402) d = await pedir(`Sign ${await firmar(cuerpo)}`);
   if (d.error) throw new Error(`No se pudo renovar el permiso (${d.error}): ${d.msg ?? ''}`);
 
   const at = d.data?.at ?? d.data?.accessToken;
@@ -770,6 +780,29 @@ async function accion(body: { dispositivo?: string; cabana?: string; rol?: strin
  * agotan. Aquí solo se intenta y se cuenta lo que pasó. */
 async function cron() {
   const hecho = { ejecutadas: 0, fallidas: 0, avisos: 0 };
+
+  /* Renovar el permiso aunque nadie use las luces. Antes solo se renovaba
+     dentro de una orden o del mapa: un mes sin tocarlas y el access token
+     vencía sin aviso (pasó el 20-oct-2026). `tokenVivo` no llama a eWeLink
+     mientras le queden más de 2 días, así que mirarlo cada minuto es gratis.
+     Si falla, un aviso al teléfono una vez al día — no al mes siguiente. */
+  if (APPID && SECRET) {
+    try { await tokenVivo(); }
+    catch (e) {
+      const msg = (e as Error).message;
+      if (!msg.includes('todavía no está autorizado')) {
+        try {
+          await rpc('avisar', {
+            p_tipo: 'ewelink_permiso', p_categoria: 'operacion',
+            p_titulo: 'Luces: hay que reconectar eWeLink',
+            p_cuerpo: `${msg.slice(0, 160)} · Panel → Avisos → Conectar`,
+            p_urgencia: 'alta', p_destino: 'avisos',
+            p_clave: `ewelink-renovar-${new Date().toISOString().slice(0, 10)}`,
+          });
+        } catch (e2) { console.error('aviso renovar:', (e2 as Error).message); }
+      }
+    }
+  }
 
   const pendientes = await sb(
     `ewelink_ordenes?estado=eq.pendiente&momento=lte.${new Date().toISOString()}` +
