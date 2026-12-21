@@ -345,7 +345,7 @@ const COLUMNAS = "id,cabana_id,desde,hasta,origen,tipo,canal,nombre,telefono,ema
   // reserva que puede evaporarse en media hora.
   "estado,expira_at,pago_medio,pago_ref," +
   "pago1_at,pago1_monto,pago1_comprobante," +
-  "pago2_at,pago2_monto,pago2_comprobante";
+  "pago2_at,pago2_monto,pago2_comprobante,precio_total";
 
 async function cargarBloqueos() {
   /* Se piden con margen a cada lado: un bloqueo que empieza el 28 de un mes y
@@ -672,7 +672,7 @@ function pintarListaAseos() {
    copia en cada lado, cambiar los campos en uno solo dejaria de encontrar las
    cotizaciones sin dar ningun error: los totales apareceran en cero. */
 const claveCotiz = (b) =>
-  [b.id, b.cabana_id, b.desde, b.hasta, b.adultos, b.ninos, b.tinaja].join("|");
+  [b.id, b.cabana_id, b.desde, b.hasta, b.adultos, b.ninos, b.tinaja, b.precio_total].join("|");
 
 /* Lo efectivamente cobrado de una reserva. Un monto sin su fecha NO cuenta:
    `pago1_monto` puede estar escrito mientras `pago1_at` sigue vacio —el panel
@@ -694,9 +694,7 @@ async function totalesDelAnio(anio) {
   for (let i = 0; i < faltan.length; i += 6) {
     await Promise.all(faltan.slice(i, i + 6).map(async (b) => {
       try {
-        const c = await api("rpc/cotizar", { method: "POST", body: JSON.stringify({
-          p_cabana: b.cabana_id, p_entrada: b.desde, p_salida: b.hasta,
-          p_adultos: b.adultos || 1, p_ninos: b.ninos || 0, p_tinaja: !!b.tinaja })});
+        const c = await cotizarBloqueo(b);
         st.cotiz.set(claveCotiz(b), c?.ok ? c.total : null);
       } catch { st.cotiz.set(claveCotiz(b), null); }
     }));
@@ -1778,6 +1776,7 @@ function pasoDatos(cabanaId) {
     nombre: "", telefono: "", canal: null, nota: "",
     anticipo: false, monto: null, fecha: hoyISO(), foto: null,
     montoTocado: false, sugerido: null,
+    precio: null, cot: null,   // precio editado a mano y ultima cotizacion de lista
   };
   irAPaso(1);
 }
@@ -2135,12 +2134,30 @@ function verReserva(id) {
   if (!esBloqueo && personas) cotizarFicha(b, "#ficha-precio");
 }
 
+/* Precio acordado a mano. `cotizar()` calcula el precio de lista; si la reserva
+   tiene `precio_total`, ese manda y el anticipo se reparte en la misma
+   proporcion que usa la base. TODA cifra de una reserva guardada pasa por
+   `cotizarBloqueo`: asi la ficha, los pagos, el mensaje, el comprobante en
+   imagen y las finanzas dicen siempre el mismo numero. */
+function aplicarPrecio(c, precio) {
+  if (!c?.ok || !(Number(precio) > 0)) return c;
+  const total = Math.round(Number(precio));
+  const razon = c.total ? c.anticipo / c.total : 0.5;
+  const anticipo = Math.min(total, Math.round((total * razon) / 1000) * 1000);
+  return { ...c, total_calculado: c.total, total, anticipo, saldo: total - anticipo, editado: true };
+}
+
+async function cotizarBloqueo(b) {
+  const c = await api("rpc/cotizar", { method: "POST", body: JSON.stringify({
+    p_cabana: b.cabana_id, p_entrada: b.desde, p_salida: b.hasta,
+    p_adultos: b.adultos || 1, p_ninos: b.ninos || 0, p_tinaja: !!b.tinaja })});
+  return aplicarPrecio(c, b.precio_total);
+}
+
 async function cotizarFicha(b, sel) {
   if (!$(sel)) return;
   try {
-    const c = await api("rpc/cotizar", { method: "POST", body: JSON.stringify({
-      p_cabana: b.cabana_id, p_entrada: b.desde, p_salida: b.hasta,
-      p_adultos: b.adultos || 1, p_ninos: b.ninos || 0, p_tinaja: !!b.tinaja })});
+    const c = await cotizarBloqueo(b);
     /* Se vuelve a buscar el nodo: entre la peticion y la respuesta el usuario
        pudo cerrar la ficha o plegar la fila. */
     const caja = $(sel);
@@ -2148,6 +2165,7 @@ async function cotizarFicha(b, sel) {
     caja.className = "aviso ok";
     caja.innerHTML =
       `<b style="font-size:17px">${clp(c.total)}</b> por ${c.noches} noche(s)` +
+      (c.editado ? ` <span style="opacity:.85">&middot; precio editado (calculado ${clp(c.total_calculado)})</span>` : "") +
       `<br><span style="opacity:.85">Anticipo ${clp(c.anticipo)} &middot; saldo ${clp(c.saldo)} en la cabana</span>`;
   } catch (err) { /* el precio es un extra: si falla, la ficha sigue sirviendo */ }
 }
@@ -2389,9 +2407,7 @@ async function registrarPago(id, n) {
   /* El monto se propone con la misma funcion que cotiza el bot, no con una
      division en el navegador: el porcentaje de anticipo es una regla del
      negocio y vive en la base. */
-  api("rpc/cotizar", { method: "POST", body: JSON.stringify({
-    p_cabana: b.cabana_id, p_entrada: b.desde, p_salida: b.hasta,
-    p_adultos: b.adultos || 1, p_ninos: b.ninos || 0, p_tinaja: !!b.tinaja })})
+  cotizarBloqueo(b)
     .then((c) => {
       const campo = $("#pg-monto");
       if (!campo || !c?.ok) return;
@@ -2468,6 +2484,51 @@ async function eliminarReserva(id) {
   }
 }
 
+/* El total de la reserva que se esta ingresando, con su boton para editarlo.
+   El precio de lista lo calcula la base; si se pacto otro, se escribe aqui y
+   queda guardado en la reserva (`precio_total`). */
+function pintarPrecioEntrada(editando) {
+  const caja = $("#res-precio"), n = st.nueva, c0 = n?.cot;
+  if (!caja || !c0) return;
+  const c = aplicarPrecio(c0, n.precio);
+  const ninos = Number($("#res-ninos")?.value) || 0;
+  caja.className = "aviso ok";
+  caja.innerHTML = editando
+    ? `<label for="res-precio-input" style="display:block">Precio total acordado</label>
+       <input type="number" id="res-precio-input" inputmode="numeric" step="1000" value="${c.total}">
+       <span style="opacity:.8;font-size:12.5px">Precio normal: ${clp(c0.total)}</span>
+       <div class="fila" style="margin-top:var(--e2)">
+         <button type="button" class="secundario" data-precio="cancelar">Cancelar</button>
+         ${n.precio ? '<button type="button" class="secundario" data-precio="quitar">Precio normal</button>' : ""}
+         <button type="button" data-precio="aceptar">Aceptar</button>
+       </div>`
+    : `<b style="font-size:17px">${clp(c.total)}</b> por ${c.noches} noche(s)` +
+      (c.editado ? ` <span style="opacity:.85">&middot; precio editado (normal ${clp(c0.total)})</span>` : "") +
+      `<br><span style="opacity:.85">Anticipo ${clp(c.anticipo)} &middot; saldo ${clp(c.saldo)} en la cabana</span>` +
+      (c.tinaja ? `<br><span style="opacity:.85">Incluye tinaja ${clp(c.precio_tinaja)}</span>` : "") +
+      (ninos ? `<br><span style="opacity:.7;font-size:12.5px">${ninos} menor${ninos === 1 ? "" : "es"}` +
+               ` de ${(c.edad_nino_max || 11) + 1} sin recargo</span>` : "") +
+      `<br><button type="button" class="secundario" data-precio="editar" style="margin-top:var(--e2)">&#9998; Editar precio</button>`;
+
+  /* El anticipo sigue al precio: si el campo no se toco a mano, se actualiza. */
+  n.sugerido = c.anticipo;
+  if (!n.montoTocado) n.monto = c.anticipo;
+
+  caja.onclick = (e) => {
+    const a = e.target.closest("[data-precio]")?.dataset.precio;
+    if (!a) return;
+    if (a === "editar") { pintarPrecioEntrada(true); $("#res-precio-input")?.focus(); return; }
+    if (a === "cancelar") { pintarPrecioEntrada(false); return; }
+    if (a === "quitar") n.precio = null;
+    if (a === "aceptar") {
+      const v = Math.round(Number($("#res-precio-input")?.value));
+      if (!(v > 0)) { avisar("Escribe un precio mayor a cero.", "error"); return; }
+      n.precio = v === c0.total ? null : v;
+    }
+    pintarPrecioEntrada(false);
+  };
+}
+
 /* El precio se muestra mientras se escribe, y lo calcula la base, no el
    navegador: es la misma funcion que usara el bot de WhatsApp. Dos copias de
    la formula divergirian, y el panel diria un precio y WhatsApp otro. */
@@ -2487,19 +2548,8 @@ async function cotizarEnFicha(cab) {
       p_cabana: cab.id, p_entrada: st.desde, p_salida: st.hasta,
       p_adultos: adultos, p_ninos: ninos, p_tinaja: !!st.nueva?.tinaja })});
     if (!c.ok) { caja.className = "aviso error"; caja.textContent = motivo(c); return; }
-    caja.className = "aviso ok";
-    caja.innerHTML = `<b style="font-size:17px">${clp(c.total)}</b> por ${c.noches} noche(s)` +
-      `<br><span style="opacity:.85">Anticipo ${clp(c.anticipo)} &middot; saldo ${clp(c.saldo)} en la cabana</span>` +
-      (c.tinaja ? `<br><span style="opacity:.85">Incluye tinaja ${clp(c.precio_tinaja)}</span>` : "") +
-      (ninos ? `<br><span style="opacity:.7;font-size:12.5px">${ninos} menor${ninos === 1 ? "" : "es"}` +
-               ` de ${(c.edad_nino_max || 11) + 1} sin recargo</span>` : "");
-
-    /* El anticipo sigue a las personas: si el campo no se toco a mano, se
-       actualiza solo cuando cambia el precio. */
-    if (st.nueva) {
-      st.nueva.sugerido = c.anticipo;
-      if (!st.nueva.montoTocado) st.nueva.monto = c.anticipo;
-    }
+    if (st.nueva) st.nueva.cot = c;
+    pintarPrecioEntrada(false);
   } catch (err) { caja.className = "aviso error"; caja.textContent = err.message; }
 }
 
@@ -2551,6 +2601,7 @@ async function guardar(tipo) {
         nota:     d.nota || null,
         pago1_at:    conAnticipo ? fechaAnt : null,
         pago1_monto: conAnticipo ? montoAnt : null,
+        precio_total: esReserva && d.precio > 0 ? Math.round(d.precio) : null,
       })});
 
     /* La foto va en un segundo paso, y si falla no se pierde la reserva: se
@@ -3628,11 +3679,7 @@ async function huConfirmarReserva(id) {
 /* Cotiza (misma funcion que cobro) para el mensaje y el comprobante. Devuelve
    null si falla: se manda igual sin cifras. */
 async function cotizarReserva(b) {
-  try {
-    return await api("rpc/cotizar", { method: "POST", body: JSON.stringify({
-      p_cabana: b.cabana_id, p_entrada: b.desde, p_salida: b.hasta,
-      p_adultos: b.adultos || 1, p_ninos: b.ninos || 0, p_tinaja: !!b.tinaja })});
-  } catch { return null; }
+  try { return await cotizarBloqueo(b); } catch { return null; }
 }
 
 /* Abre WhatsApp con el mensaje de confirmacion. true si se abrio. */
