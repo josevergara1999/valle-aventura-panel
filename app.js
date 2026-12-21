@@ -3685,8 +3685,25 @@ async function cotizarReserva(b) {
 /* Abre WhatsApp con el mensaje de confirmacion. true si se abrio. */
 async function enviarConfirmacionWA(b) {
   if (!b.telefono) { alert("Esa reserva no tiene telefono guardado."); return false; }
-  const texto = await textoConfirmacion(b);
+  const [texto, blob] = await Promise.all([textoConfirmacion(b), comprobantePNG(b).catch(() => null)]);
   const fono = String(b.telefono).replace(/[^0-9]/g, "");
+  const archivo = blob ? new File([blob], `comprobante-${(b.nombre || "reserva").split(" ")[0]}.png`, { type: "image/png" }) : null;
+
+  /* Telefono: un solo envio con la imagen y el texto juntos (el texto queda
+     como pie de la foto). Hay que elegir WhatsApp y el chat en el menu, porque
+     el navegador no deja fijar el contacto. */
+  if (archivo && navigator.canShare?.({ files: [archivo] })) {
+    try { await navigator.share({ files: [archivo], text: texto }); return true; }
+    catch (e) { if (e.name === "AbortError") return false; /* otro error: se cae al texto */ }
+  }
+  /* Computador (o sin compartir): wa.me solo admite texto. Se descarga la
+     imagen para adjuntarla en el chat que se abre. */
+  if (archivo) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = archivo.name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    avisar("Comprobante descargado: adjuntalo en el chat de WhatsApp.", "ok");
+  }
   window.open(`https://wa.me/${fono}?text=${encodeURIComponent(texto)}`, "_blank");
   return true;
 }
