@@ -3490,7 +3490,7 @@ async function huCargar() {
      abono y cuanto le queda. Sin la fecha no se cuenta como pagado: el monto
      puede estar anotado antes de marcarlo. */
   const CAMPOS = "id,cabana_id,nombre,telefono,desde,hasta,token,adultos,ninos,tinaja,canal,"
-               + "pago1_at,pago1_monto,pago2_at,pago2_monto,confirmacion_enviada_at";
+               + "pago1_at,pago1_monto,pago2_at,pago2_monto,confirmacion_enviada_at,precio_total";
   /* Los que llegan en los proximos 30 dias. Mas alla no sirve de nada tenerlos
      delante todos los dias. */
   const tope = sumarDias(hoy, 30);
