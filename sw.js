@@ -7,7 +7,7 @@
    —caché primero— el teléfono seguiría abriendo la versión vieja después de
    cada despliegue, que es exactamente el problema que ya apareció en Inmersia. */
 
-const CACHE = "valle-panel-v42";
+const CACHE = "valle-panel-v43";
 const SHELL = [
   "./index.html", "./tokens.css", "./styles.css", "./app.js",
   "./luces.js", "./config.js", "./manifest.webmanifest",
@@ -69,7 +69,7 @@ self.addEventListener("fetch", (e) => {
          tres despliegues. Esperar cinco segundos más una vez sale más barato que
          mirar una pantalla que no coincide con lo que se acaba de arreglar. */
       const red = await Promise.race([
-        fetch(e.request),
+        fetch(e.request, { cache: "no-cache" }),
         new Promise((_, rechazar) => setTimeout(() => rechazar(new Error("lento")), 8000)),
       ]);
       if (red && red.ok) {
