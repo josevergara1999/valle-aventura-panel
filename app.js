@@ -1575,7 +1575,10 @@ async function mover(n) {
   const f = new Date(st.anio, st.mes + n, 1);
   st.anio = f.getFullYear(); st.mes = f.getMonth();
   st.semanaIni = lunesDe(iso(st.anio, st.mes, 1));
-  st.desde = st.hasta = null; st.modo = "ver";
+  /* Si se esta armando una reserva (modo "reservar") la seleccion SE CONSERVA:
+     una estadia del 30 al 1 cruza de mes, y borrar la entrada al pasar de mes
+     obligaba a elegir la salida sin poder tener la entrada. */
+  if (st.modo !== "reservar") { st.desde = st.hasta = null; st.modo = "ver"; }
   await cargarBloqueos(); pintarCalendario();
 }
 
@@ -2563,7 +2566,9 @@ async function guardar(tipo) {
     }
 
     const nombreCab = nombreCabana(cabana);
-    cerrarModal();
+    /* Reserva con datos: en vez de cerrar, la misma hoja pasa a "guardada" con
+       los botones de WhatsApp y comprobante. */
+    if (esReserva && fila?.id) ventanaReservaGuardada(fila, nombreCab); else cerrarModal();
     st.desde = st.hasta = null; st.modo = "ver";
     await Promise.all([cargarBloqueos(), cargarHoy()]);
     pintarCalendario(); pintarHoy();
@@ -3602,19 +3607,50 @@ async function pintarHuespedes() {
 async function huConfirmarReserva(id) {
   const b = [...hu.alojados, ...hu.porLlegar].find((x) => x.id === id);
   if (!b) return;
-  if (!b.telefono) { alert("Esa reserva no tiene telefono guardado."); return; }
+  if (!(await enviarConfirmacionWA(b))) return;
+  /* Se anota DESPUES de abrir WhatsApp y sin bloquear: si la marca fallara,
+     lo peor que pasa es que el boton siga diciendo "confirmar" y se mande dos
+     veces. Al reves -marcar antes y que WhatsApp no se abra- el panel diria
+     que ya se aviso a alguien que no recibio nada. */
+  const ahora = new Date().toISOString();
+  b.confirmacion_enviada_at = ahora;
+  pintarHuespedes();
+  api(`bloqueos?id=eq.${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ confirmacion_enviada_at: ahora }),
+  }).catch(() => {
+    b.confirmacion_enviada_at = null;
+    avisar("Se abrio WhatsApp pero no se pudo anotar el aviso.", "error");
+    pintarHuespedes();
+  });
+}
 
+/* Cotiza (misma funcion que cobro) para el mensaje y el comprobante. Devuelve
+   null si falla: se manda igual sin cifras. */
+async function cotizarReserva(b) {
+  try {
+    return await api("rpc/cotizar", { method: "POST", body: JSON.stringify({
+      p_cabana: b.cabana_id, p_entrada: b.desde, p_salida: b.hasta,
+      p_adultos: b.adultos || 1, p_ninos: b.ninos || 0, p_tinaja: !!b.tinaja })});
+  } catch { return null; }
+}
+
+/* Abre WhatsApp con el mensaje de confirmacion. true si se abrio. */
+async function enviarConfirmacionWA(b) {
+  if (!b.telefono) { alert("Esa reserva no tiene telefono guardado."); return false; }
+  const texto = await textoConfirmacion(b);
+  const fono = String(b.telefono).replace(/[^0-9]/g, "");
+  window.open(`https://wa.me/${fono}?text=${encodeURIComponent(texto)}`, "_blank");
+  return true;
+}
+
+async function textoConfirmacion(b) {
   const cab = st.cabanas.find((c) => c.id === b.cabana_id);
   const nombre = (b.nombre || "").split(" ")[0];
   const noches = nochesEntre(b.desde, b.hasta);
   const abonado = pagado(b);
 
-  let c = null;
-  try {
-    c = await api("rpc/cotizar", { method: "POST", body: JSON.stringify({
-      p_cabana: b.cabana_id, p_entrada: b.desde, p_salida: b.hasta,
-      p_adultos: b.adultos || 1, p_ninos: b.ninos || 0, p_tinaja: !!b.tinaja })});
-  } catch { /* se manda sin cifras */ }
+  const c = await cotizarReserva(b);   // sin cifras si falla
 
   const personas = [
     `${b.adultos || 1} adulto${(b.adultos || 1) === 1 ? "" : "s"}`,
@@ -3651,26 +3687,115 @@ async function huConfirmarReserva(id) {
     "",
     "Cualquier cosa, escríbenos por aquí. ¡Te esperamos!");
 
-  const texto = l.join("\n");
-  const fono = String(b.telefono).replace(/[^0-9]/g, "");
-  window.open(`https://wa.me/${fono}?text=${encodeURIComponent(texto)}`, "_blank");
+  return l.join("\n");
+}
 
-  /* Se anota DESPUES de abrir WhatsApp y sin bloquear: si la marca fallara,
-     lo peor que pasa es que el boton siga diciendo "confirmar" y se mande dos
-     veces. Al reves -marcar antes y que WhatsApp no se abra- el panel diria
-     que ya se aviso a alguien que no recibio nada, y eso no se descubre hasta
-     que el huesped llega sin saber nada. */
-  const ahora = new Date().toISOString();
-  b.confirmacion_enviada_at = ahora;
-  pintarHuespedes();
-  api(`bloqueos?id=eq.${id}`, {
-    method: "PATCH",
-    body: JSON.stringify({ confirmacion_enviada_at: ahora }),
-  }).catch(() => {
-    b.confirmacion_enviada_at = null;
-    avisar("Se abrio WhatsApp pero no se pudo anotar el aviso.", "error");
-    pintarHuespedes();
+/* ── Comprobante en imagen (tipo voucher) ──
+   Se dibuja en un canvas, sin librerias ni red. NO nombra la cabaña: solo
+   fechas, horarios, personas y montos. */
+async function comprobantePNG(b) {
+  const c = await cotizarReserva(b);
+  const noches = nochesEntre(b.desde, b.hasta);
+  const abonado = pagado(b);
+  const W = 1080, H = 1580;
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  const g = cv.getContext("2d");
+  const TEAL = "#143D4A", TINTA = "#1E1E1E", GRIS = "#6B7076", LINEA = "#D9DCDD";
+  const fam = "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+
+  g.fillStyle = "#E7E6E0"; g.fillRect(0, 0, W, H);
+  // Tarjeta con esquinas redondeadas
+  const X = 60, Y = 60, TW = W - 120, TH = H - 120;
+  g.fillStyle = "#FFFFFF"; g.beginPath(); g.roundRect(X, Y, TW, TH, 36); g.fill();
+  // Cabecera
+  g.save(); g.beginPath(); g.roundRect(X, Y, TW, 230, [36, 36, 0, 0]); g.clip();
+  g.fillStyle = TEAL; g.fillRect(X, Y, TW, 230); g.restore();
+  g.fillStyle = "#FFFFFF"; g.textAlign = "center";
+  g.font = `700 54px ${fam}`; g.fillText("Valle Aventura", W / 2, Y + 100);
+  g.font = `400 30px ${fam}`; g.fillStyle = "#CFE0E5";
+  g.fillText("COMPROBANTE DE RESERVA", W / 2, Y + 160);
+
+  let y = Y + 300;
+  const fila = (k, v, grande) => {
+    g.textAlign = "left"; g.fillStyle = GRIS; g.font = `400 28px ${fam}`;
+    g.fillText(k, X + 60, y);
+    g.textAlign = "right"; g.fillStyle = TINTA; g.font = `${grande ? 700 : 600} ${grande ? 40 : 34}px ${fam}`;
+    g.fillText(v, X + TW - 60, y + (grande ? 6 : 4));
+    y += 86;
+  };
+  const raya = () => { g.strokeStyle = LINEA; g.lineWidth = 2; g.setLineDash([10, 8]);
+    g.beginPath(); g.moveTo(X + 60, y - 40); g.lineTo(X + TW - 60, y - 40); g.stroke();
+    g.setLineDash([]); y += 10; };
+
+  const codigo = String(b.id || "").replace(/-/g, "").slice(0, 6).toUpperCase();
+  fila("Reserva N°", codigo || "—");
+  fila("A nombre de", b.nombre || "—");
+  raya();
+  fila("Llegada", fechaLarga(b.desde));
+  if (c?.check_in) { y -= 30; g.textAlign = "right"; g.fillStyle = GRIS; g.font = `400 26px ${fam}`;
+    g.fillText("desde las " + hhmm(c.check_in), X + TW - 60, y); y += 56; }
+  fila("Salida", fechaLarga(b.hasta));
+  if (c?.check_out) { y -= 30; g.textAlign = "right"; g.fillStyle = GRIS; g.font = `400 26px ${fam}`;
+    g.fillText("hasta las " + hhmm(c.check_out), X + TW - 60, y); y += 56; }
+  fila("Noches", String(noches));
+  const pers = `${b.adultos || 1} adulto${(b.adultos || 1) === 1 ? "" : "s"}` +
+    (b.ninos ? ` + ${b.ninos} niño${b.ninos === 1 ? "" : "s"}` : "");
+  fila("Huéspedes", pers);
+  if (b.tinaja) fila("Incluye", "Tinaja");
+  raya();
+  if (c?.ok) {
+    fila("Total", clp(c.total));
+    fila("Abono recibido", clp(abonado));
+    fila("Saldo al llegar", clp(Math.max(0, c.total - abonado)), true);
+  } else if (abonado) {
+    fila("Abono recibido", clp(abonado), true);
+  }
+
+  // Sello de confirmada
+  g.save(); g.translate(W / 2, Y + TH - 190); g.rotate(0);
+  g.strokeStyle = "#2E7D5B"; g.lineWidth = 8; g.beginPath(); g.roundRect(-230, -50, 460, 100, 18); g.stroke();
+  g.fillStyle = "#2E7D5B"; g.font = `800 52px ${fam}`; g.textAlign = "center"; g.fillText("CONFIRMADA", 0, 18);
+  g.restore();
+
+  g.textAlign = "center"; g.fillStyle = GRIS; g.font = `400 26px ${fam}`;
+  g.fillText("Presenta este comprobante al llegar.", W / 2, Y + TH - 80);
+  g.fillText("Te escribiremos el día antes con el acceso a la app.", W / 2, Y + TH - 40);
+
+  return await new Promise((ok) => cv.toBlob(ok, "image/png"));
+}
+
+/* En el telefono abre el menu de compartir con la imagen (ahi se elige
+   WhatsApp y el chat). En el computador la descarga. wa.me no admite adjuntos. */
+async function enviarComprobante(b) {
+  const blob = await comprobantePNG(b);
+  const archivo = new File([blob], `comprobante-${(b.nombre || "reserva").split(" ")[0]}.png`, { type: "image/png" });
+  if (navigator.canShare?.({ files: [archivo] })) {
+    try { await navigator.share({ files: [archivo] }); return; }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = archivo.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  avisar("Comprobante descargado. Adjuntalo en el chat de WhatsApp.", "ok");
+}
+
+/* Pantalla que sale al guardar una reserva con telefono. */
+function ventanaReservaGuardada(b, nombreCab) {
+  abrirModal("Reserva guardada", `${b.nombre} · ${nombreCab}`, `
+    <p>${fechaCorta(b.desde)} a ${fechaCorta(b.hasta)} &middot; ${nochesEntre(b.desde, b.hasta)} noche(s)</p>
+    ${b.telefono ? "" : '<div class="aviso info">Sin telefono: solo se puede generar el comprobante.</div>'}
+    <div class="botonera">
+      ${b.telefono ? '<button type="button" class="crece" id="rg-wa">Enviar confirmación por WhatsApp</button>' : ""}
+      <button type="button" class="secundario crece" id="rg-img">Comprobante (imagen)</button>
+    </div>
+    <button type="button" class="secundario ancho" id="rg-cerrar">Listo</button>`);
+  $("#rg-wa")?.addEventListener("click", async () => {
+    if (!(await enviarConfirmacionWA(b))) return;
+    api(`bloqueos?id=eq.${b.id}`, { method: "PATCH",
+      body: JSON.stringify({ confirmacion_enviada_at: new Date().toISOString() }) }).catch(() => {});
   });
+  $("#rg-img").addEventListener("click", () => enviarComprobante(b));
+  $("#rg-cerrar").addEventListener("click", cerrarModal);
 }
 
 async function huEnviarApp(id) {
