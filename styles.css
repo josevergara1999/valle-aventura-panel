@@ -1952,3 +1952,12 @@ input[type="date"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
 .wa-regla-fila { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--borde-suave); }
 .wa-regla-fila p { flex: 1; margin: 0; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .wa-regla-fila button { flex-shrink: 0; min-height: var(--toque); border-radius: 999px; padding: 0 16px; font-size: 13px; }
+.wa-foto { display: block; width: 100%; min-height: 120px; max-height: 340px; padding: 0; margin: 12px 0; overflow: hidden; background: var(--hoja-2); border-radius: var(--r-campo); box-shadow: none; }
+.wa-foto img { display: block; width: 100%; max-height: 340px; object-fit: contain; }
+.wa-foto span { font-size: 13px; font-weight: 500; color: var(--tinta-3); }
+.wa-ojo { margin: 0 0 10px; padding: 10px 13px; border-radius: var(--r-campo); background: #FBEFD9; color: #7A4B00; font-size: 13px; font-weight: 600; line-height: 1.4; }
+.wa-campos { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin: 12px 0 14px; }
+.wa-campos .todo { grid-column: 1 / -1; }
+.wa-campos input { width: 100%; box-sizing: border-box; font-size: 16px; }
+.wa-cabs button { min-width: 0; padding: 0 6px; }
+.wa-cabs [aria-pressed="true"] { background: var(--teal); color: var(--hoja); }

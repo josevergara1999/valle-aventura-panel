@@ -3681,7 +3681,8 @@ async function huConfirmarReserva(id) {
 /* Cotiza (misma funcion que cobro) para el mensaje y el comprobante. Devuelve
    null si falla: se manda igual sin cifras. */
 async function cotizarReserva(b) {
-  try { return await cotizarBloqueo(b); } catch { return null; }
+  /* Reserva de varias cabañas: horarios de una, montos de todas. */
+  try { return b.base ? aplicarPrecio(await cotizarBloqueo(b.base), b.precio_total) : await cotizarBloqueo(b); } catch { return null; }
 }
 
 /* Abre WhatsApp con el mensaje de confirmacion. true si se abrio. */
@@ -3709,7 +3710,7 @@ async function textoConfirmacion(b) {
   const l = [
     `¡Hola ${nombre}! Te habla el equipo de Valle Aventura para confirmar tu reserva.`,
     "",
-    `${cab ? cab.nombre : "Cabaña"}`,
+    `${b.nombreCabanas || (cab ? cab.nombre : "Cabaña")}`,
     `Llegada: ${fechaCorta(b.desde)}${c?.check_in ? " desde las " + hhmm(c.check_in) : ""}`,
     `Salida: ${fechaCorta(b.hasta)}${c?.check_out ? " hasta las " + hhmm(c.check_out) : ""}`,
     `${noches} noche${noches === 1 ? "" : "s"} · ${personas}`,
@@ -4440,13 +4441,15 @@ async function pintarWhatsapp(silencioso) {
   if (!silencioso) caja.innerHTML = '<h2 class="titulo-seccion">WhatsApp</h2>'
     + '<div class="wa-hueso" style="height:74px"></div><div class="wa-hueso" style="height:210px"></div>';
 
-  let filas, dudas, pend, reglas;
+  if (silencioso && caja.querySelector("[data-reserva].tocada")) return;
+  let filas, dudas, pend, reglas, reservas;
   try {
-    [filas, dudas, pend, reglas] = await Promise.all([
+    [filas, dudas, pend, reglas, reservas] = await Promise.all([
       api("atlas_latido?select=id,visto_at,nota&id=in.(whatsapp,whatsapp-control)"),
       api("avisos?select=id,cuerpo,creado_at&tipo=eq.whatsapp_duda&leido=is.false&order=creado_at"),
       api("avisos?select=cuerpo&tipo=eq.whatsapp_respuesta&leido=is.false"),
       api("avisos?select=id,cuerpo&tipo=eq.whatsapp_regla&leido=is.false&order=creado_at"),
+      api("avisos?select=id,cuerpo,creado_at&tipo=eq.whatsapp_reserva&leido=is.false&order=creado_at"),
     ]);
   } catch (e) {
     if (!silencioso) caja.innerHTML = '<h2 class="titulo-seccion">WhatsApp</h2><p class="av-sub">No pude leer el panel: ' + esc(e.message) + "</p>";
@@ -4510,6 +4513,9 @@ async function pintarWhatsapp(silencioso) {
       <div style="flex:1;min-width:0"><b>${tit}</b><div class="av-sub">${sub}</div></div>
       ${min === null ? "" : `<button type="button" class="secundario wa-pausa" id="wa-pausa">${pausa ? "Reanudar" : "Pausar"}</button>`}
     </div>
+    <h2 class="titulo-seccion" style="margin-top:26px">Reservas por confirmar${reservas.length ? " (" + reservas.length + ")" : ""}</h2>
+    ${reservas.length ? reservas.map((f) => waTarjetaReserva(f, enCamino.has(f.id))).join("")
+      : '<p class="at-todo-ok" style="margin-top:0">Nada por confirmar. Cuando un cliente mande su comprobante, aparece aquí.</p>'}
     <h2 class="titulo-seccion" style="margin-top:26px">Necesitan tu respuesta${dudas.length ? " (" + dudas.length + ")" : ""}</h2>
     ${dudas.length ? dudas.map(tarjeta).join("") : '<p class="at-todo-ok" style="margin-top:0">Nada pendiente. Cuando Atlas no sepa algo, aparece aquí.</p>'}
     <h2 class="titulo-seccion" style="margin-top:26px">Tus reglas</h2>
@@ -4532,6 +4538,7 @@ async function pintarWhatsapp(silencioso) {
       <details class="wa-ult"><summary><b>${esc(u.n)}</b><span class="at-cuando">${waHora(u.t)}</span></summary>
         ${u.m.map((t) => `<p>${esc(t)}</p>`).join("")}</details>`).join("") : '<p class="av-sub">Nada todavía.</p>'}</div>`;
 
+  waActivarReservas(caja, reservas);
   const bp = $("#wa-pausa");
   if (bp) bp.addEventListener("click", async () => {
     bp.disabled = true;
@@ -4600,6 +4607,128 @@ async function pintarWhatsapp(silencioso) {
     if (campo) campo.value = "";
     await pintarWhatsapp(true);
   }));
+}
+
+
+/* ── Reservas por confirmar ──────────────────────────────────────────────────
+   El cliente mando su comprobante. El PC deja aqui el pantallazo y los datos;
+   Jose mira el banco y confirma. La reserva la ingresa ESTA pantalla (sirve
+   aunque el PC este apagado) y el PC le manda al cliente el texto y la imagen. */
+const WA_CABS = ["nevados", "shangri-la", "el-chueco"];
+const waFotos = {};   // ruta -> url firmada: no se pide de nuevo en cada refresco
+
+function waTarjetaReserva(f, enCamino) {
+  const d = waLeer(f.cuerpo);
+  const campo = (id, et, tipo, v, extra = "") => `<div><label class="wa-etiqueta" for="wr-${id}-${f.id}">${et}</label>
+    <input id="wr-${id}-${f.id}" data-c="${id}" type="${tipo}" value="${esc(v)}" ${extra}></div>`;
+  const cab = `<div class="wa-cab"><b>${esc(d.nombre || d.n)}</b><span class="at-cuando">${huHace(d.t || f.creado_at)}</span></div>`;
+  if (d.estado === "fallo") return `<article class="wa-duda" data-reserva="${f.id}">${cab}
+      <p class="wa-motivo" style="margin-top:12px">La reserva quedó ingresada. ${esc(d.motivo)}.</p>
+      ${enCamino ? '<p class="wa-camino">Enviando la confirmación...</p>' : `<div class="wa-botones"><button type="button" data-wr="confirmar">Reintentar envío</button>
+      <button type="button" class="secundario" data-wr="descartar">Ya le escribí yo</button></div>`}</article>`;
+  if (enCamino || d.estado === "enviando") return `<article class="wa-duda" data-reserva="${f.id}">${cab}
+      <p class="wa-camino" style="margin-top:12px">Reserva ingresada. Enviando la confirmación al cliente...</p></article>`;
+  const num = 'inputmode="numeric" min="0"';
+  return `<article class="wa-duda" data-reserva="${f.id}">${cab}
+    ${d.nombre ? `<p class="wa-motivo" style="margin:4px 0 0">${esc(d.n)}</p>` : ""}
+    ${d.ruta ? `<button type="button" class="wa-foto" data-foto="${esc(d.ruta)}" aria-label="Ver el comprobante en grande"><span>Cargando comprobante...</span></button>` : ""}
+    ${(d.avisos || []).map((a) => `<p class="wa-ojo">${esc(a)}</p>`).join("")}
+    <div class="wa-campos">
+      ${campo("nombre", "A nombre de", "text", d.nombre || "", 'class="todo" autocomplete="off"').replace("<div>", '<div class="todo">')}
+      ${campo("desde", "Llegada", "date", d.desde || "")}${campo("hasta", "Salida", "date", d.hasta || "")}
+      ${campo("adultos", "Adultos", "number", d.adultos || "", num)}${campo("ninos", "Niños", "number", d.ninos || 0, num)}
+      ${campo("total", "Total de la estadía", "number", d.total || "", num)}${campo("abono", "Abono recibido", "number", d.abono || "", num)}
+    </div>
+    <span class="wa-etiqueta">Cabaña (toca más de una si son varias)</span>
+    <div class="wa-botones wa-cabs">${WA_CABS.map((c) => `<button type="button" class="secundario" data-cab="${c}" aria-pressed="${(d.cabanas || []).includes(c)}">${esc(nombreCabana(c).replace(/^Cabaña /, ""))}</button>`).join("")}</div>
+    <div class="wa-botones" style="margin-top:16px"><button type="button" data-wr="confirmar">Llegó la plata, confirmar</button></div>
+    <button type="button" class="wa-yo" data-wr="descartar">No es un pago</button>
+  </article>`;
+}
+
+function waActivarReservas(caja, reservas) {
+  caja.querySelectorAll("[data-reserva]").forEach((art) => art.addEventListener("input", () => art.classList.add("tocada")));
+  caja.querySelectorAll("[data-cab]").forEach((b) => b.addEventListener("click", () => {
+    b.setAttribute("aria-pressed", b.getAttribute("aria-pressed") !== "true");
+    b.closest("[data-reserva]").classList.add("tocada");
+  }));
+  caja.querySelectorAll("[data-foto]").forEach(async (b) => {
+    const ruta = b.dataset.foto;
+    try {
+      waFotos[ruta] = waFotos[ruta] || await urlComprobante(ruta);
+      const im = new Image(); im.alt = "Comprobante del cliente"; im.src = waFotos[ruta];
+      im.onerror = () => { delete waFotos[ruta]; };
+      b.replaceChildren(im);
+      b.addEventListener("click", () => window.open(waFotos[ruta], "_blank"));
+    } catch (e) { b.innerHTML = "<span>No pude abrir la imagen</span>"; }
+  });
+  caja.querySelectorAll("[data-wr]").forEach((b) => b.addEventListener("click", async () => {
+    const art = b.closest("[data-reserva]"), f = reservas.find((x) => x.id === art.dataset.reserva), d = waLeer(f.cuerpo);
+    const botones = [...art.querySelectorAll("button")], texto = b.textContent;
+    const responder = (r, clave) => api("avisos", { method: "POST", headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({ tipo: "whatsapp_respuesta", categoria: "huesped", titulo: "Respuesta WhatsApp", leido: false,
+        enviado_at: new Date().toISOString(), cuerpo: JSON.stringify({ duda: f.id, ...r }), clave_unica: clave }) });
+    try {
+      if (b.dataset.wr === "descartar") {
+        if (d.estado !== "fallo" && !confirm("Se cierra la tarjeta y no se ingresa la reserva. El cliente no recibe nada. Seguro?")) return;
+        botones.forEach((x) => { x.disabled = true; });
+        await responder({ accion: "descartar" }, "wa-desc-" + f.id);
+      } else {
+        const v = d.estado === "fallo" ? d : waLeerCampos(art, d);
+        if (d.estado !== "fallo" && !confirm(`Confirmar la reserva de ${v.nombre}, ${fechaCorta(v.desde)} a ${fechaCorta(v.hasta)}, con ${clp(v.abono)} de abono?\n\nSe ingresa al sistema y se le avisa al cliente.`)) return;
+        botones.forEach((x) => { x.disabled = true; }); b.textContent = "Ingresando reserva...";
+        await waConfirmarReserva(f, d, v, responder);
+      }
+      art.classList.remove("tocada");
+      await pintarWhatsapp(true);
+    } catch (e) {
+      avisar(/duplicate/.test(e.message) ? "Esa reserva ya se estaba confirmando." : e.message, "error");
+      botones.forEach((x) => { x.disabled = false; }); b.textContent = texto;
+    }
+  }));
+}
+
+function waLeerCampos(art, d) {
+  const c = (k) => art.querySelector(`[data-c="${k}"]`).value.trim(), n = (k) => Math.round(Number(c(k)) || 0);
+  const v = { nombre: c("nombre"), desde: c("desde"), hasta: c("hasta"), adultos: n("adultos"), ninos: n("ninos"), total: n("total"), abono: n("abono"),
+    cabanas: [...art.querySelectorAll('[data-cab][aria-pressed="true"]')].map((b) => b.dataset.cab) };
+  const falta = !v.nombre ? "Falta el nombre." : !v.desde || !v.hasta || v.hasta <= v.desde ? "Revisa las fechas."
+    : v.adultos < 1 ? "Faltan los adultos." : v.total < 1 ? "Falta el total de la estadía." : v.abono < 1 ? "Falta el abono recibido."
+    : v.abono > v.total ? "El abono es mayor que el total." : !v.cabanas.length ? "Elige la cabaña." : "";
+  if (falta) throw new Error(falta);
+  return { ...d, ...v };
+}
+
+async function waConfirmarReserva(f, d, v, responder) {
+  /* El id de cada reserva sale del id de la tarjeta: dos toques, o dos telefonos, no pueden ingresarla dos veces. */
+  const k = v.cabanas.length, id = (i) => i ? f.id.slice(0, -1) + ((parseInt(f.id.slice(-1), 16) + i) % 16).toString(16) : f.id;
+  const parte = (n, i) => Math.floor(n / k) + (i < n % k ? 1 : 0);
+  const ids = v.cabanas.map((_, i) => id(i));
+  let filas = await api(`bloqueos?select=${COLUMNAS}&id=in.(${[0, 1, 2].map(id).join(",")})`);
+  if (!filas.length) {
+    for (const c of v.cabanas) {
+      if (!(await api("rpc/disponible", { method: "POST", body: JSON.stringify({ p_cabana: c, p_entrada: v.desde, p_salida: v.hasta, p_excluir: null }) })))
+        throw new Error(`${nombreCabana(c)} ya está ocupada en esas fechas. Elige otra.`);
+    }
+    const pago = /^\d{4}-\d{2}-\d{2}$/.test(d.fecha_pago || "") ? d.fecha_pago : new Date().toLocaleDateString("en-CA");
+    filas = await api("bloqueos", { method: "POST", headers: { Prefer: "return=representation" },
+      body: JSON.stringify(v.cabanas.map((c, i) => ({ id: ids[i], cabana_id: c, desde: v.desde, hasta: v.hasta, origen: "manual", tipo: "reserva", canal: "whatsapp",
+        nombre: v.nombre, telefono: v.n, adultos: Math.max(1, parte(v.adultos, i)), ninos: parte(v.ninos, k - 1 - i), nota: k > 1 ? `Reserva de ${k} cabañas` : null,
+        pago1_at: pago, pago1_monto: parte(v.abono, i), pago1_comprobante: v.ruta || null, precio_total: parte(v.total, i) }))) });
+  }
+  const suma = (c) => filas.reduce((t, x) => t + (x[c] || 0), 0);
+  const b = filas.length === 1 ? filas[0] : { ...filas[0], id: f.id, base: filas[0], adultos: suma("adultos"), ninos: suma("ninos"),
+    precio_total: suma("precio_total"), pago1_monto: suma("pago1_monto"), nombreCabanas: filas.map((x) => nombreCabana(x.cabana_id)).join(" y ") };
+  /* A los clientes les escribimos sin signos de apertura. */
+  const texto = (await textoConfirmacion(b)).replace(/[¡¿]/g, "");
+  const ruta = `whatsapp/${f.id}/confirmacion-${Date.now()}.png`;
+  const s = await fetch(`${SUPABASE_URL}/storage/v1/object/comprobantes/${ruta}`, { method: "POST", body: await comprobantePNG(b),
+    headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${sesion?.access_token || SUPABASE_ANON_KEY}`, "Content-Type": "image/png" } });
+  if (!s.ok) throw new Error("La reserva quedó ingresada, pero no subió la imagen. Toca confirmar de nuevo.");
+  const intento = (d.intento || 0) + 1;
+  await responder({ accion: "confirmar", textos: [texto], imagen: ruta, intento, bloqueos: filas.map((x) => x.id) }, `wa-conf-${f.id}-${intento}`);
+  await api("avisos?id=eq." + f.id, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ cuerpo: JSON.stringify({ ...v, estado: "enviando", intento }) }) });
+  Promise.all([cargarBloqueos(), cargarHoy()]).then(() => { pintarCalendario(); pintarHoy(); }).catch(() => {});
 }
 
 
