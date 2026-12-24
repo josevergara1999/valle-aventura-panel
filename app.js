@@ -4440,12 +4440,13 @@ async function pintarWhatsapp(silencioso) {
   if (!silencioso) caja.innerHTML = '<h2 class="titulo-seccion">WhatsApp</h2>'
     + '<div class="wa-hueso" style="height:74px"></div><div class="wa-hueso" style="height:210px"></div>';
 
-  let filas, dudas, pend;
+  let filas, dudas, pend, reglas;
   try {
-    [filas, dudas, pend] = await Promise.all([
+    [filas, dudas, pend, reglas] = await Promise.all([
       api("atlas_latido?select=id,visto_at,nota&id=in.(whatsapp,whatsapp-control)"),
       api("avisos?select=id,cuerpo,creado_at&tipo=eq.whatsapp_duda&leido=is.false&order=creado_at"),
       api("avisos?select=cuerpo&tipo=eq.whatsapp_respuesta&leido=is.false"),
+      api("avisos?select=id,cuerpo&tipo=eq.whatsapp_regla&leido=is.false&order=creado_at"),
     ]);
   } catch (e) {
     if (!silencioso) caja.innerHTML = '<h2 class="titulo-seccion">WhatsApp</h2><p class="av-sub">No pude leer el panel: ' + esc(e.message) + "</p>";
@@ -4456,6 +4457,7 @@ async function pintarWhatsapp(silencioso) {
   const pausa = !!waLeer(((filas || []).find((f) => f.id === "whatsapp-control") || {}).nota).pausa;
   const min = lat ? (Date.now() - new Date(lat.visto_at).getTime()) / 60000 : null;
   const vivo = min !== null && min < 5 && n.estado !== "whatsapp cerrado";
+  reglas = (reglas || []).map((r) => ({ id: r.id, ...waLeer(r.cuerpo) }));
   const enCamino = new Set((pend || []).map((p) => waLeer(p.cuerpo).duda));
 
   const [tit, sub] = min === null ? ["Sin encender", "Todavía no se ha activado en el PC."]
@@ -4465,7 +4467,19 @@ async function pintarWhatsapp(silencioso) {
     : n.modo === "seco" ? ["En prueba", "Lee y piensa, pero no envía nada."]
     : ["Contestando solo", "Responde 2 minutos después del último mensaje." + (n.esperando ? " Esperando a " + n.esperando + "." : "")];
 
+  /* Una regla nunca vale sin que Jose vea como se entendio y toque Activar. */
+  const reglaPendiente = (r) => `<div class="wa-propuesta" data-regla="${r.id}">
+      <span>${r.estado === "revisar" ? "Regla nueva" : r.estado === "rechazada" ? "No la guardé" : "Así entendí la regla"}</span>
+      <p>${esc(r.estado === "revisar" ? "Leyendo tu regla..." : r.estado === "rechazada" ? r.motivo : r.texto)}</p>
+      ${r.estado === "propuesta" ? `<div class="wa-botones"><button type="button" data-rg="activa">Activar</button>
+        <button type="button" class="secundario" data-rg="quitar">Descartar</button></div>`
+        : r.estado === "rechazada" ? '<div class="wa-botones"><button type="button" class="secundario" data-rg="quitar">Entendido</button></div>' : ""}
+    </div>`;
+  const sueltas = reglas.filter((r) => r.estado !== "activa" && !dudas.some((d) => d.id === r.duda));
+  const activas = reglas.filter((r) => r.estado === "activa");
+
   const tarjeta = (f) => {
+    const rg = reglas.find((r) => r.duda === f.id && r.estado !== "activa");
     const d = waLeer(f.cuerpo);
     const prop = (d.propuesta || []).join("\n\n");
     const cam = enCamino.has(f.id);
@@ -4484,6 +4498,7 @@ async function pintarWhatsapp(silencioso) {
         <button type="button" data-wa="decir">Que Atlas lo redacte</button>
         <button type="button" class="secundario" data-wa="literal">Enviar tal cual</button>
       </div>
+      ${rg ? reglaPendiente(rg) : '<button type="button" class="secundario wa-regla" data-wa="regla">Guardar como regla para todos</button>'}
       <button type="button" class="wa-yo" data-wa="yo">Yo le contesto</button>`}
     </article>`;
   };
@@ -4497,6 +4512,15 @@ async function pintarWhatsapp(silencioso) {
     </div>
     <h2 class="titulo-seccion" style="margin-top:26px">Necesitan tu respuesta${dudas.length ? " (" + dudas.length + ")" : ""}</h2>
     ${dudas.length ? dudas.map(tarjeta).join("") : '<p class="at-todo-ok" style="margin-top:0">Nada pendiente. Cuando Atlas no sepa algo, aparece aquí.</p>'}
+    <h2 class="titulo-seccion" style="margin-top:26px">Tus reglas</h2>
+    ${sueltas.map(reglaPendiente).join("")}
+    <div class="wa-duda" id="wa-reglas">
+      ${activas.map((r) => `<div class="wa-regla-fila" data-regla="${r.id}"><p>${esc(r.texto)}</p>
+        <button type="button" class="secundario" data-rg="quitar">Quitar</button></div>`).join("")}
+      <label class="wa-etiqueta" for="wa-nueva">Regla nueva, para todos los clientes</label>
+      <textarea id="wa-nueva" rows="2" placeholder="Ej: si preguntan por leña, di que está incluida"></textarea>
+      <div class="wa-botones"><button type="button" id="wa-crear">Guardar regla</button></div>
+    </div>
     <h2 class="titulo-seccion" style="margin-top:26px">Este mes</h2>
     <div class="wa-cuenta">
       <div><b>${n.mes || 0}</b><span>respuestas</span></div>
@@ -4519,11 +4543,43 @@ async function pintarWhatsapp(silencioso) {
     } catch (e) { avisar("No pude cambiarlo: " + e.message, "error"); bp.disabled = false; }
   });
 
+  const crearRegla = (texto, duda) => api("avisos", { method: "POST", headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ tipo: "whatsapp_regla", categoria: "huesped", titulo: "Regla WhatsApp", leido: false,
+      enviado_at: new Date().toISOString(), cuerpo: JSON.stringify({ original: texto, estado: "revisar", duda: duda || null }) }) });
+  /* Mientras el PC la lee se refresca mas seguido: son unos 15 segundos. */
+  if (reglas.some((r) => r.estado === "revisar")) {
+    clearTimeout(waReloj);
+    waReloj = setTimeout(() => { if (!caja.hidden) pintarWhatsapp(true); }, 4000);
+  }
+  $("#wa-crear").addEventListener("click", async (e) => {
+    const t = $("#wa-nueva"), txt = t.value.trim();
+    if (!txt) { t.focus(); return; }
+    e.target.disabled = true;
+    try { await crearRegla(txt); t.value = ""; t.blur(); await pintarWhatsapp(true); }
+    catch (err) { avisar("No pude guardarla: " + err.message, "error"); e.target.disabled = false; }
+  });
+  caja.querySelectorAll("[data-rg]").forEach((b) => b.addEventListener("click", async () => {
+    const id = b.closest("[data-regla]").dataset.regla, r = reglas.find((x) => x.id === id);
+    b.disabled = true;
+    const { id: _, ...cuerpo } = r;
+    try {
+      await api("avisos?id=eq." + encodeURIComponent(id), { method: "PATCH", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify(b.dataset.rg === "activa" ? { cuerpo: JSON.stringify({ ...cuerpo, estado: "activa" }) } : { leido: true }) });
+      await pintarWhatsapp(true);
+    } catch (err) { avisar("No pude cambiarla: " + err.message, "error"); b.disabled = false; }
+  }));
+
   caja.querySelectorAll("[data-wa]").forEach((b) => b.addEventListener("click", async () => {
     const art = b.closest("[data-duda]"), id = art.dataset.duda, acc = b.dataset.wa;
     const d = waLeer((dudas.find((x) => x.id === id) || {}).cuerpo);
     const campo = art.querySelector("textarea"), txt = campo ? campo.value.trim() : "";
-    if ((acc === "decir" || acc === "literal") && !txt) { campo.focus(); return; }
+    if (["decir", "literal", "regla"].includes(acc) && !txt) { campo.focus(); return; }
+    if (acc === "regla") {
+      b.disabled = true;
+      try { await crearRegla(txt, id); campo.value = ""; campo.blur(); await pintarWhatsapp(true); }
+      catch (e) { avisar("No pude guardarla: " + e.message, "error"); b.disabled = false; }
+      return;
+    }
     const r = acc === "enviar" ? { accion: "enviar", textos: d.propuesta }
       : acc === "literal" ? { accion: "enviar", textos: [txt] }
       : acc === "decir" ? { accion: "decir", texto: txt } : { accion: "yo" };

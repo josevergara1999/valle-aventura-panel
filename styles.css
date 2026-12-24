@@ -1947,3 +1947,8 @@ input[type="date"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
 .wa-ult { background: var(--hoja); border-radius: var(--r-campo); padding: 0 var(--e4); box-shadow: var(--sombra); }
 .wa-ult summary { display: flex; justify-content: space-between; align-items: center; min-height: var(--toque); cursor: pointer; list-style: none; font-size: 14px; }
 .wa-ult p { margin: 0 0 12px; font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wa-duda .wa-regla { width: 100%; min-height: var(--toque); margin-top: 8px; font-size: 13px; }
+.wa-duda .wa-propuesta { margin-top: 12px; }
+.wa-regla-fila { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--borde-suave); }
+.wa-regla-fila p { flex: 1; margin: 0; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.wa-regla-fila button { flex-shrink: 0; min-height: var(--toque); border-radius: 999px; padding: 0 16px; font-size: 13px; }
