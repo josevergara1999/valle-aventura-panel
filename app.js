@@ -4415,6 +4415,138 @@ async function atlasVisto(id) {
 }
 
 
+/* ============================================================================
+   WhatsApp automatico — lo que la IA no sabe, lo decide Jose aqui
+   ============================================================================
+   El programa corre en el PC (paquete whatsapp) y NO aqui. Esta pantalla solo lee
+   el latido `whatsapp`, las dudas abiertas (avisos tipo whatsapp_duda) y deja
+   la decision en una fila `whatsapp_respuesta`, que el PC recoge en segundos.
+   Van con enviado_at puesto para que la cola de notificaciones no las mande. */
+let waReloj = null;
+const waLeer = (t) => { try { return JSON.parse(t || "{}"); } catch (_) { return {}; } };
+const waHora = (iso) => new Date(iso).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" });
+const waPlata = (usd, d) => {
+  const p = (usd || 0) * (d || 1015);
+  return p > 0 && p < 1 ? "menos de $1" : "$" + Math.round(p).toLocaleString("es-CL");
+};
+
+async function pintarWhatsapp(silencioso) {
+  const caja = $("#vista-whatsapp");
+  if (!caja) return;
+  clearTimeout(waReloj);
+  waReloj = setTimeout(() => { if (!caja.hidden) pintarWhatsapp(true); }, 15000);
+  /* Si esta escribiendo, no se le borra lo escrito por refrescar. */
+  if (silencioso && [...caja.querySelectorAll("textarea")].some((t) => t.value.trim() || t === document.activeElement)) return;
+  if (!silencioso) caja.innerHTML = '<h2 class="titulo-seccion">WhatsApp</h2>'
+    + '<div class="wa-hueso" style="height:74px"></div><div class="wa-hueso" style="height:210px"></div>';
+
+  let filas, dudas, pend;
+  try {
+    [filas, dudas, pend] = await Promise.all([
+      api("atlas_latido?select=id,visto_at,nota&id=in.(whatsapp,whatsapp-control)"),
+      api("avisos?select=id,cuerpo,creado_at&tipo=eq.whatsapp_duda&leido=is.false&order=creado_at"),
+      api("avisos?select=cuerpo&tipo=eq.whatsapp_respuesta&leido=is.false"),
+    ]);
+  } catch (e) {
+    if (!silencioso) caja.innerHTML = '<h2 class="titulo-seccion">WhatsApp</h2><p class="av-sub">No pude leer el panel: ' + esc(e.message) + "</p>";
+    return;
+  }
+  const lat = (filas || []).find((f) => f.id === "whatsapp");
+  const n = waLeer(lat && lat.nota);
+  const pausa = !!waLeer(((filas || []).find((f) => f.id === "whatsapp-control") || {}).nota).pausa;
+  const min = lat ? (Date.now() - new Date(lat.visto_at).getTime()) / 60000 : null;
+  const vivo = min !== null && min < 5 && n.estado !== "whatsapp cerrado";
+  const enCamino = new Set((pend || []).map((p) => waLeer(p.cuerpo).duda));
+
+  const [tit, sub] = min === null ? ["Sin encender", "Todavía no se ha activado en el PC."]
+    : min >= 5 ? ["PC apagado", "Última señal " + huHace(lat.visto_at) + ". Al prenderlo contesta lo que haya llegado."]
+    : n.estado === "whatsapp cerrado" ? ["WhatsApp desconectado", "El PC está encendido, pero no logra entrar a WhatsApp."]
+    : pausa ? ["Pausado", "No está contestando a nadie."]
+    : n.modo === "seco" ? ["En prueba", "Lee y piensa, pero no envía nada."]
+    : ["Contestando solo", "Responde 2 minutos después del último mensaje." + (n.esperando ? " Esperando a " + n.esperando + "." : "")];
+
+  const tarjeta = (f) => {
+    const d = waLeer(f.cuerpo);
+    const prop = (d.propuesta || []).join("\n\n");
+    const cam = enCamino.has(f.id);
+    return `<article class="wa-duda" data-duda="${f.id}">
+      <div class="wa-cab"><b>${esc(d.n)}</b><span class="at-cuando">${huHace(d.t || f.creado_at)}</span></div>
+      <div class="wa-chat">${(d.chat || []).map((m) =>
+        `<p class="${m.de === "cliente" ? "el" : "yo"}">${esc(m.texto)}</p>`).join("")}</div>
+      <p class="wa-motivo">${esc(d.ajeno ? "No parece cliente. No le contesté." : (d.pregunta || d.motivo))}</p>
+      ${cam ? '<p class="wa-camino">Enviando tu respuesta...</p>' : d.ajeno
+        ? '<div class="wa-botones"><button type="button" class="secundario" data-wa="yo">Visto</button></div>' : `
+      ${prop ? `<div class="wa-propuesta"><span>Respuesta propuesta</span><p>${esc(prop)}</p>
+        <button type="button" data-wa="enviar">Enviar esta</button></div>` : ""}
+      <label class="wa-etiqueta" for="wa-t-${f.id}">Dile a Atlas qué responder</label>
+      <textarea id="wa-t-${f.id}" rows="3" placeholder="Ej: dile que sí, pero que avise antes"></textarea>
+      <div class="wa-botones">
+        <button type="button" data-wa="decir">Que Atlas lo redacte</button>
+        <button type="button" class="secundario" data-wa="literal">Enviar tal cual</button>
+      </div>
+      <button type="button" class="wa-yo" data-wa="yo">Yo le contesto</button>`}
+    </article>`;
+  };
+
+  caja.innerHTML = `
+    <h2 class="titulo-seccion">WhatsApp</h2>
+    <div class="at-estado ${vivo && !pausa ? "vivo" : "caido"}">
+      <span class="at-punto"></span>
+      <div style="flex:1;min-width:0"><b>${tit}</b><div class="av-sub">${sub}</div></div>
+      ${min === null ? "" : `<button type="button" class="secundario wa-pausa" id="wa-pausa">${pausa ? "Reanudar" : "Pausar"}</button>`}
+    </div>
+    <h2 class="titulo-seccion" style="margin-top:26px">Necesitan tu respuesta${dudas.length ? " (" + dudas.length + ")" : ""}</h2>
+    ${dudas.length ? dudas.map(tarjeta).join("") : '<p class="at-todo-ok" style="margin-top:0">Nada pendiente. Cuando Atlas no sepa algo, aparece aquí.</p>'}
+    <h2 class="titulo-seccion" style="margin-top:26px">Este mes</h2>
+    <div class="wa-cuenta">
+      <div><b>${n.mes || 0}</b><span>respuestas</span></div>
+      <div><b>${n.dudas_mes || 0}</b><span>dudas</span></div>
+      <div><b>${waPlata(n.usd_mes, n.clp)}</b><span>costo estimado</span></div>
+    </div>
+    <h2 class="titulo-seccion" style="margin-top:26px">Lo último que contestó</h2>
+    <div class="at-lista">${(n.ultimas || []).length ? n.ultimas.map((u) => `
+      <details class="wa-ult"><summary><b>${esc(u.n)}</b><span class="at-cuando">${waHora(u.t)}</span></summary>
+        ${u.m.map((t) => `<p>${esc(t)}</p>`).join("")}</details>`).join("") : '<p class="av-sub">Nada todavía.</p>'}</div>`;
+
+  const bp = $("#wa-pausa");
+  if (bp) bp.addEventListener("click", async () => {
+    bp.disabled = true;
+    try {
+      await api("atlas_latido?on_conflict=id", { method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+        body: JSON.stringify({ id: "whatsapp-control", visto_at: new Date().toISOString(), nota: JSON.stringify({ pausa: !pausa }) }) });
+      await pintarWhatsapp(true);
+    } catch (e) { avisar("No pude cambiarlo: " + e.message, "error"); bp.disabled = false; }
+  });
+
+  caja.querySelectorAll("[data-wa]").forEach((b) => b.addEventListener("click", async () => {
+    const art = b.closest("[data-duda]"), id = art.dataset.duda, acc = b.dataset.wa;
+    const d = waLeer((dudas.find((x) => x.id === id) || {}).cuerpo);
+    const campo = art.querySelector("textarea"), txt = campo ? campo.value.trim() : "";
+    if ((acc === "decir" || acc === "literal") && !txt) { campo.focus(); return; }
+    const r = acc === "enviar" ? { accion: "enviar", textos: d.propuesta }
+      : acc === "literal" ? { accion: "enviar", textos: [txt] }
+      : acc === "decir" ? { accion: "decir", texto: txt } : { accion: "yo" };
+    art.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+    try {
+      /* La clave unica por duda y version impide mandar dos veces con dos toques o dos telefonos. */
+      await api("avisos", { method: "POST", headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({ tipo: "whatsapp_respuesta", categoria: "huesped", titulo: "Respuesta WhatsApp",
+          cuerpo: JSON.stringify({ duda: id, ...r }), leido: false, enviado_at: new Date().toISOString(),
+          clave_unica: "wa-resp-" + id + "-" + (d.t || "") + "-" + (d.motivo || "").length }) });
+    } catch (e) {
+      if (!/duplicate|avisos_clave/.test(e.message)) {
+        avisar("No pude mandarlo: " + e.message, "error");
+        art.querySelectorAll("button").forEach((x) => { x.disabled = false; });
+        return;
+      }
+    }
+    if (campo) campo.value = "";
+    await pintarWhatsapp(true);
+  }));
+}
+
+
 /* La campana de la lamina de Avisos: sonando cuando este telefono los recibe,
    tachada en cualquier otro estado (bloqueado, sin https, sin activar...). */
 const AV_ICONO_ON  = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8.5a6 6 0 1 0-12 0c0 6-2.5 7.5-2.5 7.5h17S18 14.5 18 8.5"/><path d="M13.7 20a2 2 0 0 1-3.4 0"/></svg>';
@@ -4498,6 +4630,7 @@ if ("serviceWorker" in navigator) {
     if (e.data && e.data.tipo === "ir") {
       const b = document.querySelector(`nav.tabs button[data-vista="${e.data.destino}"]`);
       if (b) b.click();
+      else irA(e.data.destino);   // las del riel no tienen boton en la barra
     }
   });
 }
@@ -4768,7 +4901,7 @@ async function elGuardarAparato(id, campos) {
    lateral. Aqui solo queda CAMBIAR DE PANTALLA, expuesto como una funcion para
    que la barra —o cualquier otra cosa— pueda pedirlo sin saber como se pinta. */
 const VISTAS = ["calendario", "huespedes", "luces", "aseos", "tareas", "finanzas",
-                "cotizaciones", "tarifas", "avisos", "atlas"];
+                "cotizaciones", "tarifas", "avisos", "atlas", "whatsapp"];
 
 /* ============================================================================
    Tareas — datos
@@ -5168,6 +5301,7 @@ function irA(vista) {
   if (vista === "luces")        pintarLuces();
   if (vista === "avisos")       pintarAvisos();
   if (vista === "atlas")        pintarAtlas();
+  if (vista === "whatsapp")     pintarWhatsapp();
   if (vista === "tarifas")      pintarTarifas();
   if (vista === "aseos")        pintarAseos();
   if (vista === "tareas")       pintarTareas();
@@ -5246,6 +5380,7 @@ async function iniciar() {
     }
 
     $("#login").hidden = true; $("#app").hidden = false;
+    if (location.hash === "#whatsapp") irA("whatsapp");   // abierto desde su aviso
   } catch (err) {
     borrarSesion(); mostrarLogin();
     const e = $("#login-error"); e.textContent = err.message; e.hidden = false;
