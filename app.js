@@ -4442,14 +4442,15 @@ async function pintarWhatsapp(silencioso) {
     + '<div class="wa-hueso" style="height:74px"></div><div class="wa-hueso" style="height:210px"></div>';
 
   if (silencioso && caja.querySelector("[data-reserva].tocada")) return;
-  let filas, dudas, pend, reglas, reservas;
+  let filas, dudas, pend, reglas, reservas, charla;
   try {
-    [filas, dudas, pend, reglas, reservas] = await Promise.all([
+    [filas, dudas, pend, reglas, reservas, charla] = await Promise.all([
       api("atlas_latido?select=id,visto_at,nota&id=in.(whatsapp,whatsapp-control)"),
       api("avisos?select=id,cuerpo,creado_at&tipo=eq.whatsapp_duda&leido=is.false&order=creado_at"),
       api("avisos?select=cuerpo&tipo=eq.whatsapp_respuesta&leido=is.false"),
       api("avisos?select=id,cuerpo&tipo=eq.whatsapp_regla&leido=is.false&order=creado_at"),
       api("avisos?select=id,cuerpo,creado_at&tipo=eq.whatsapp_reserva&leido=is.false&order=creado_at"),
+      api("avisos?select=id,cuerpo,creado_at&tipo=eq.whatsapp_charla&leido=is.false&order=creado_at"),
     ]);
   } catch (e) {
     if (!silencioso) caja.innerHTML = '<h2 class="titulo-seccion">WhatsApp</h2><p class="av-sub">No pude leer el panel: ' + esc(e.message) + "</p>";
@@ -4478,6 +4479,19 @@ async function pintarWhatsapp(silencioso) {
         <button type="button" class="secundario" data-rg="quitar">Descartar</button></div>`
         : r.estado === "rechazada" ? '<div class="wa-botones"><button type="button" class="secundario" data-rg="quitar">Entendido</button></div>' : ""}
     </div>`;
+  /* La conversacion con Atlas: general, o dentro de la tarjeta de un cliente. */
+  charla = (charla || []).map((m) => ({ id: m.id, ...waLeer(m.cuerpo) }));
+  const pensando = charla.some((m) => m.de === "jose" && !m.leida);
+  const hilo = (duda) => {
+    const ms = charla.filter((m) => (m.duda || null) === duda);
+    const espera = ms.some((m) => m.de === "jose" && !m.leida);
+    return ms.length ? `<div class="wa-chat wa-hilo" aria-live="polite">${ms.slice(-20).map((m) =>
+      `<p class="${m.de === "jose" ? "yo" : "el"}">${esc(m.texto)}</p>`).join("")}
+      ${espera ? `<p class="el wa-piensa">${vivo ? "Atlas está pensando..." : "El PC no está conectado. Te contesto cuando vuelva"}</p>` : ""}</div>` : "";
+  };
+  const hablar = (duda, ej) => `${duda ? "" : hilo(null)}
+      <label class="wa-etiqueta" for="wa-t-${duda || "general"}">${duda ? "Dile a Atlas qué responder, o corrígelo" : "Dile qué corregir o pregúntale algo"}</label>
+      <textarea id="wa-t-${duda || "general"}" rows="3" placeholder="${ej}"></textarea>`;
   const sueltas = reglas.filter((r) => r.estado !== "activa" && !dudas.some((d) => d.id === r.duda));
   const activas = reglas.filter((r) => r.estado === "activa");
 
@@ -4493,15 +4507,15 @@ async function pintarWhatsapp(silencioso) {
       <p class="wa-motivo">${esc(d.ajeno ? "No parece cliente. No le contesté." : (d.pregunta || d.motivo))}</p>
       ${cam ? '<p class="wa-camino">Enviando tu respuesta...</p>' : d.ajeno
         ? '<div class="wa-botones"><button type="button" class="secundario" data-wa="yo">Visto</button></div>' : `
-      ${prop ? `<div class="wa-propuesta"><span>Respuesta propuesta</span><p>${esc(prop)}</p>
+      ${hilo(f.id)}
+      ${prop && !charla.some((m) => m.duda === f.id && m.de === "jose" && !m.leida) ? `<div class="wa-propuesta"><span>Así le respondería</span><p>${esc(prop)}</p>
         <button type="button" data-wa="enviar">Enviar esta</button></div>` : ""}
-      <label class="wa-etiqueta" for="wa-t-${f.id}">Dile a Atlas qué responder</label>
-      <textarea id="wa-t-${f.id}" rows="3" placeholder="Ej: dile que sí, pero que avise antes"></textarea>
+      ${hablar(f.id, "Ej: mándale el tour y espera las fechas")}
       <div class="wa-botones">
-        <button type="button" data-wa="decir">Que Atlas lo redacte</button>
+        <button type="button" data-wa="charla">Decirle a Atlas</button>
         <button type="button" class="secundario" data-wa="literal">Enviar tal cual</button>
       </div>
-      ${rg ? reglaPendiente(rg) : '<button type="button" class="secundario wa-regla" data-wa="regla">Guardar como regla para todos</button>'}
+      ${rg ? reglaPendiente(rg) : ""}
       <button type="button" class="wa-yo" data-wa="yo">Yo le contesto</button>`}
     </article>`;
   };
@@ -4518,15 +4532,18 @@ async function pintarWhatsapp(silencioso) {
       : '<p class="at-todo-ok" style="margin-top:0">Nada por confirmar. Cuando un cliente mande su comprobante, aparece aquí.</p>'}
     <h2 class="titulo-seccion" style="margin-top:26px">Necesitan tu respuesta${dudas.length ? " (" + dudas.length + ")" : ""}</h2>
     ${dudas.length ? dudas.map(tarjeta).join("") : '<p class="at-todo-ok" style="margin-top:0">Nada pendiente. Cuando Atlas no sepa algo, aparece aquí.</p>'}
-    <h2 class="titulo-seccion" style="margin-top:26px">Tus reglas</h2>
-    ${sueltas.map(reglaPendiente).join("")}
+    <h2 class="titulo-seccion" style="margin-top:26px">Habla con Atlas</h2>
+    <div class="wa-duda" id="wa-general">
+      ${hablar(null, "Ej: la calefacción es a pellet y está incluida")}
+      <div class="wa-botones"><button type="button" id="wa-hablar">Enviar a Atlas</button>
+        ${charla.some((m) => !m.duda) ? '<button type="button" class="secundario" id="wa-limpiar">Limpiar</button>' : ""}</div>
+      ${sueltas.map(reglaPendiente).join("")}
+    </div>
+    ${activas.length ? `<h2 class="titulo-seccion" style="margin-top:26px">Tus reglas</h2>
     <div class="wa-duda" id="wa-reglas">
       ${activas.map((r) => `<div class="wa-regla-fila" data-regla="${r.id}"><p>${esc(r.texto)}</p>
         <button type="button" class="secundario" data-rg="quitar">Quitar</button></div>`).join("")}
-      <label class="wa-etiqueta" for="wa-nueva">Regla nueva, para todos los clientes</label>
-      <textarea id="wa-nueva" rows="2" placeholder="Ej: si preguntan por leña, di que está incluida"></textarea>
-      <div class="wa-botones"><button type="button" id="wa-crear">Guardar regla</button></div>
-    </div>
+    </div>` : ""}
     <h2 class="titulo-seccion" style="margin-top:26px">Este mes</h2>
     <div class="wa-cuenta">
       <div><b>${n.mes || 0}</b><span>respuestas</span></div>
@@ -4550,20 +4567,30 @@ async function pintarWhatsapp(silencioso) {
     } catch (e) { avisar("No pude cambiarlo: " + e.message, "error"); bp.disabled = false; }
   });
 
-  const crearRegla = (texto, duda) => api("avisos", { method: "POST", headers: { Prefer: "return=minimal" },
-    body: JSON.stringify({ tipo: "whatsapp_regla", categoria: "huesped", titulo: "Regla WhatsApp", leido: false,
-      enviado_at: new Date().toISOString(), cuerpo: JSON.stringify({ original: texto, estado: "revisar", duda: duda || null }) }) });
-  /* Mientras el PC la lee se refresca mas seguido: son unos 15 segundos. */
-  if (reglas.some((r) => r.estado === "revisar")) {
+  /* Cada mensaje es una fila. El PC la lee en segundos y contesta con otra. */
+  const decirle = (texto, duda) => api("avisos", { method: "POST", headers: { Prefer: "return=minimal" },
+    body: JSON.stringify({ tipo: "whatsapp_charla", categoria: "huesped", titulo: "José a Atlas", leido: false,
+      enviado_at: new Date().toISOString(), cuerpo: JSON.stringify({ de: "jose", texto, duda: duda || null, t: new Date().toISOString() }) }) });
+  /* Mientras Atlas piensa se refresca mas seguido. */
+  if (pensando && vivo) {
     clearTimeout(waReloj);
-    waReloj = setTimeout(() => { if (!caja.hidden) pintarWhatsapp(true); }, 4000);
+    waReloj = setTimeout(() => { if (!caja.hidden) pintarWhatsapp(true); }, 3000);
   }
-  $("#wa-crear").addEventListener("click", async (e) => {
-    const t = $("#wa-nueva"), txt = t.value.trim();
+  $("#wa-hablar").addEventListener("click", async (e) => {
+    const t = $("#wa-t-general"), txt = t.value.trim();
     if (!txt) { t.focus(); return; }
     e.target.disabled = true;
-    try { await crearRegla(txt); t.value = ""; t.blur(); await pintarWhatsapp(true); }
-    catch (err) { avisar("No pude guardarla: " + err.message, "error"); e.target.disabled = false; }
+    try { await decirle(txt); t.value = ""; t.blur(); await pintarWhatsapp(true); }
+    catch (err) { avisar("No pude mandarlo: " + err.message, "error"); e.target.disabled = false; }
+  });
+  const bl = $("#wa-limpiar");
+  if (bl) bl.addEventListener("click", async () => {
+    bl.disabled = true;
+    try {
+      const ids = charla.filter((m) => !m.duda && (m.de !== "jose" || m.leida)).map((m) => m.id);
+      if (ids.length) await api("avisos?id=in.(" + ids.join(",") + ")", { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ leido: true }) });
+      await pintarWhatsapp(true);
+    } catch (err) { avisar("No pude limpiarla: " + err.message, "error"); bl.disabled = false; }
   });
   caja.querySelectorAll("[data-rg]").forEach((b) => b.addEventListener("click", async () => {
     const id = b.closest("[data-regla]").dataset.regla, r = reglas.find((x) => x.id === id);
@@ -4580,16 +4607,15 @@ async function pintarWhatsapp(silencioso) {
     const art = b.closest("[data-duda]"), id = art.dataset.duda, acc = b.dataset.wa;
     const d = waLeer((dudas.find((x) => x.id === id) || {}).cuerpo);
     const campo = art.querySelector("textarea"), txt = campo ? campo.value.trim() : "";
-    if (["decir", "literal", "regla"].includes(acc) && !txt) { campo.focus(); return; }
-    if (acc === "regla") {
+    if (["charla", "literal"].includes(acc) && !txt) { campo.focus(); return; }
+    if (acc === "charla") {
       b.disabled = true;
-      try { await crearRegla(txt, id); campo.value = ""; campo.blur(); await pintarWhatsapp(true); }
-      catch (e) { avisar("No pude guardarla: " + e.message, "error"); b.disabled = false; }
+      try { await decirle(txt, id); campo.value = ""; campo.blur(); await pintarWhatsapp(true); }
+      catch (e) { avisar("No pude mandarlo: " + e.message, "error"); b.disabled = false; }
       return;
     }
     const r = acc === "enviar" ? { accion: "enviar", textos: d.propuesta }
-      : acc === "literal" ? { accion: "enviar", textos: [txt] }
-      : acc === "decir" ? { accion: "decir", texto: txt } : { accion: "yo" };
+      : acc === "literal" ? { accion: "enviar", textos: [txt] } : { accion: "yo" };
     art.querySelectorAll("button").forEach((x) => { x.disabled = true; });
     try {
       /* La clave unica por duda y version impide mandar dos veces con dos toques o dos telefonos. */
