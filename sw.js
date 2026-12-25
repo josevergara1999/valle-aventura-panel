@@ -7,10 +7,10 @@
    —caché primero— el teléfono seguiría abriendo la versión vieja después de
    cada despliegue, que es exactamente el problema que ya apareció en Inmersia. */
 
-const CACHE = "valle-panel-v53";
+const CACHE = "valle-panel-v54";
 const SHELL = [
   "./index.html", "./tokens.css", "./styles.css", "./app.js",
-  "./luces.js", "./config.js", "./manifest.webmanifest",
+  "./luces.js", "./menu.js", "./pallet.js", "./pallet.css", "./config.js", "./manifest.webmanifest",
 ];
 
 self.addEventListener("install", (e) => {
@@ -62,6 +62,7 @@ self.addEventListener("fetch", (e) => {
   }
 
   e.respondWith((async () => {
+    const pedido = fetch(e.request, { cache: "no-cache" });
     try {
       /* 8 segundos y no 3. El tope existe para que el panel abra con mala señal,
          no para servir código viejo a la primera de cambio: estos archivos pesan
@@ -69,7 +70,7 @@ self.addEventListener("fetch", (e) => {
          tres despliegues. Esperar cinco segundos más una vez sale más barato que
          mirar una pantalla que no coincide con lo que se acaba de arreglar. */
       const red = await Promise.race([
-        fetch(e.request, { cache: "no-cache" }),
+        pedido,
         new Promise((_, rechazar) => setTimeout(() => rechazar(new Error("lento")), 8000)),
       ]);
       if (red && red.ok) {
@@ -79,7 +80,12 @@ self.addEventListener("fetch", (e) => {
       return red;
     } catch {
       const guardado = await caches.match(e.request);
-      return guardado || caches.match("./index.html");
+      if (guardado) return guardado;
+      if (e.request.mode === "navigate") return (await caches.match("./index.html")) || pedido;
+      /* Un script nunca se reemplaza por la pagina: eso dejaba la app en blanco.
+         Recien actualizada la cache no tiene `?v=`: se busca sin eso, y si no, se
+         espera a la red lo que haga falta. */
+      return (await (await caches.open(CACHE)).match(e.request, { ignoreSearch: true })) || pedido;
     }
   })());
 });

@@ -14,12 +14,12 @@
      Al cambiar el número cambia la dirección, y una dirección nueva no está en
      ninguna caché. Se sube junto con `LZ_VER` de `luces.js`, que lo enseña en
      una esquina del mapa para poder comprobarlo de un vistazo. -->
-<link rel="stylesheet" href="tokens.css?v=53">
-<link rel="stylesheet" href="styles.css?v=53">
+<link rel="stylesheet" href="tokens.css?v=54">
+<link rel="stylesheet" href="styles.css?v=54">
 <!-- El pallet va en su propio archivo por tamaño, no por color: consume
      los mismos tokens que el resto, así que la paleta se sigue cambiando
      desde tokens.css y nada más. -->
-<link rel="stylesheet" href="pallet.css?v=53">
+<link rel="stylesheet" href="pallet.css?v=54">
 </head>
 <body>
 <!--
@@ -60,6 +60,20 @@ DE DÓNDE SALE: Claude Design, 1-sep-2026. Las 60 pantallas dibujadas y medidas
 están en `panel-rediseno/panel.html`, y sus tokens en `panel-rediseno/base.css`
 — que es de donde vino `tokens.css`. Ahí se mira antes de inventar un valor.
 -->
+
+<!-- ── Mientras carga ─────────────────────────────────────────────────────
+     Con mala señal la pantalla quedaba en blanco y sin salida. Esto se ve desde
+     el primer instante y no depende de app.js: si tarda, ofrece reintentar. -->
+<div id="arranque">
+  <div class="wa-hueso" style="height:46px;width:60%"></div>
+  <div class="wa-hueso" style="height:74px"></div>
+  <div class="wa-hueso" style="height:210px"></div>
+  <div id="arranque-lento" hidden>
+    <p id="arranque-texto" role="status">La conexión está lenta. Sigo intentando...</p>
+    <button type="button" class="ancho" onclick="location.reload()">Reintentar</button>
+  </div>
+</div>
+<script>setTimeout(function () { document.getElementById("arranque-lento").hidden = false; }, 7000);</script>
 
 <!-- ── Login ─────────────────────────────────────────────────────────────── -->
 <!-- La misma cabecera de las pantallas de dentro (marca / título / subtítulo
@@ -450,13 +464,13 @@ están en `panel-rediseno/panel.html`, y sus tokens en `panel-rediseno/base.css`
   </nav>
 </div>
 
-<script src="config.js?v=53"></script>
-<script src="pallet.js?v=53"></script>
+<script src="config.js?v=54"></script>
+<script src="pallet.js?v=54"></script>
 <!-- El mapa del complejo, antes que `app.js` para que `LZ` ya exista cuando
      arranca el panel. Es el diseño de Claude Design portado a JavaScript a
      secas: sus estilos y posiciones van tal cual, solo cambia el motor. -->
-<script src="luces.js?v=53"></script>
-<script src="app.js?v=53"></script>
-<script src="menu.js?v=53"></script>
+<script src="luces.js?v=54"></script>
+<script src="app.js?v=54"></script>
+<script src="menu.js?v=54"></script>
 </body>
 </html>

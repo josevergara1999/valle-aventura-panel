@@ -60,8 +60,10 @@ async function refrescar() {
    renovar el token; si vuelve a fallar, se cierra la sesion. Sin ese tope, un
    token muerto genera un bucle infinito de reintentos. */
 async function api(ruta, opciones = {}, reintento = true) {
+  /* Leer tiene tope de 25 s; escribir no, porque pudo haber llegado igual. */
+  const tope = !opciones.method && window.AbortSignal && AbortSignal.timeout ? { signal: AbortSignal.timeout(25000) } : {};
   const r = await fetch(`${SUPABASE_URL}/rest/v1/${ruta}`, {
-    ...opciones,
+    ...tope, ...opciones,
     headers: {
       apikey: SUPABASE_ANON_KEY,
       Authorization: `Bearer ${sesion?.access_token || SUPABASE_ANON_KEY}`,
@@ -5526,7 +5528,7 @@ function irA(vista) {
 window.VA_IR = irA;
 
 /* -------------------------------------------------------------- Arranque -- */
-function mostrarLogin() { $("#login").hidden = false; $("#app").hidden = true; }
+function mostrarLogin() { $("#login").hidden = false; $("#app").hidden = true; $("#arranque").hidden = true; }
 
 $("#form-login").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -5590,9 +5592,16 @@ async function iniciar() {
       $("#sub-header").appendChild(marca);
     }
 
-    $("#login").hidden = true; $("#app").hidden = false;
+    $("#login").hidden = true; $("#app").hidden = false; $("#arranque").hidden = true;
     if (location.hash === "#whatsapp") irA("whatsapp");   // abierto desde su aviso
   } catch (err) {
+    /* Una falla de red no es una sesion vencida (esa la cierra `api` con el 401):
+       se ofrece reintentar en vez de pedir la contrasena de nuevo. */
+    if (sesion && $("#login").hidden) {
+      $("#arranque-texto").textContent = "No pude cargar los datos. Revisa la conexión y toca Reintentar";
+      $("#arranque-lento").hidden = false;
+      return;
+    }
     borrarSesion(); mostrarLogin();
     const e = $("#login-error"); e.textContent = err.message; e.hidden = false;
   }

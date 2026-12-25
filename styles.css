@@ -1922,6 +1922,8 @@ input[type="date"]::-webkit-date-and-time-value { text-align: left; margin: 0; }
 .hu-card .fila-txt b { font-size: 16px; }
 
 /* ------------------------------------------------------------- WhatsApp -- */
+#arranque { max-width: 640px; margin: 0 auto; padding: calc(var(--e4) + env(safe-area-inset-top)) var(--e4); }
+#arranque p { margin: 4px 0 12px; font-size: 14px; line-height: 1.45; color: var(--tinta-2); text-align: center; }
 .wa-hueso { background: var(--hoja); border-radius: var(--r-tarjeta); margin-bottom: 12px; animation: at-latir 1.6s ease-in-out infinite; }
 .wa-pausa { flex-shrink: 0; min-height: var(--toque); border-radius: 999px; padding: 0 16px; font-size: 13px; }
 .at-estado.vivo .wa-pausa { background: rgba(242,241,236,.16); color: var(--hoja); }
